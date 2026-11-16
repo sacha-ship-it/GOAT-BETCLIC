@@ -930,8 +930,30 @@ function staffCard(m) {
 
   return {
     embeds: [e],
+    components: m.status === 'deleted' ? [] : [row(
+      btn(`staff-result:${m.id}:home:${m.version}`, `A · ${m.home} a gagné`, ButtonStyle.Success, m.result != null),
+      btn(`staff-result:${m.id}:away:${m.version}`, `B · ${m.away} a gagné`, ButtonStyle.Primary, m.result != null)
+    )],
     allowedMentions: { parse: [] },
   };
+}
+
+function setMatchResult(state, mid, result, uid, staffButton) {
+  const m = match(state, mid);
+  need(['home', 'away', 'void', 'pending'].includes(result), 'Résultat invalide.');
+  if (staffButton) {
+    need(result === 'home' || result === 'away', 'Résultat invalide.');
+    need(m.staffPost?.id === staffButton.messageId, 'Utilise la fiche staff actuelle.');
+    need(m.result == null, 'Le résultat est déjà enregistré. Utilise /goat set-result pour le corriger.');
+    need(m.version === staffButton.version, 'La fiche a changé. Utilise les boutons à jour.');
+  }
+  need(result === 'pending' || result === 'void' || Date.now() >= m.closeAt,
+    'Le match n’a pas encore commencé.');
+  m.result = result === 'pending' ? null : result;
+  m.dirty = true;
+  m.version++;
+  audit(state, uid, 'set-result', mid);
+  return result === 'home' ? m.home : result === 'away' ? m.away : null;
 }
 
 function rankCard(s, range, page = 0) {
@@ -1749,7 +1771,10 @@ async function run() {
       : 'matches';
 
     const digest = createHash('sha256')
-      .update(JSON.stringify(payload.embeds[0].toJSON()))
+      .update(JSON.stringify(m.type === 'program' ? payload.embeds[0].toJSON() : {
+        embed: payload.embeds[0].toJSON(),
+        components: payload.components.map(component => component.toJSON()),
+      }))
       .digest('hex');
 
     if (
@@ -2651,22 +2676,7 @@ async function run() {
       const mid = i.options.getString('id');
       const result = i.options.getString('gagnant');
 
-      await store.change(x => {
-        const m = match(x, mid);
-
-        need(
-          result === 'pending' ||
-          result === 'void' ||
-          Date.now() >= m.closeAt,
-          'Le match n’a pas encore commencé.'
-        );
-
-        m.result = result === 'pending' ? null : result;
-        m.dirty = true;
-        m.version++;
-
-        audit(x, i.user.id, sub, mid);
-      });
+      await store.change(x => setMatchResult(x, mid, result, i.user.id));
 
       void tick();
 
@@ -2800,6 +2810,20 @@ async function run() {
       await i.deferUpdate();
     } else {
       await i.deferReply({ flags: privateFlag });
+    }
+
+    if (action === 'staff-result') {
+      admin(i);
+      need(i.channelId === staffId, 'Utilise les boutons dans le salon staff.');
+      const winner = await store.change(x => setMatchResult(x, mid, side, i.user.id, {
+        messageId: i.message.id,
+        version: Number(rev),
+      }));
+      void tick();
+      return i.editReply({
+        content: `✅ Résultat enregistré : ${safe(winner)} a gagné. Pour corriger, utilise /goat set-result avec l’ID de la fiche.`,
+        allowedMentions: quiet,
+      });
     }
 
     if (action === 'program-page') {
@@ -3083,7 +3107,7 @@ async function run() {
         await slash(i);
       } else if (
         i.isButton() &&
-        /^(program-page|pick|boost|validate|cancel|my|rank|list|admin-confirm|admin-cancel|play|summary):/.test(
+        /^(staff-result|program-page|pick|boost|validate|cancel|my|rank|list|admin-confirm|admin-cancel|play|summary):/.test(
           i.customId
         )
       ) {
