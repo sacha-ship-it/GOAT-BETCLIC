@@ -130,7 +130,7 @@ const fmtOdd = value => value.toLocaleString('fr-FR', { minimumFractionDigits: 2
 const available = (m, now = Date.now()) => m.status === 'published' && !m.closedAt && m.result === null && now < m.closeAt;
 const match = (s, mid) => { const m = s.matches[mid]; need(m && m.status !== 'deleted', 'Match introuvable. Utilise /goat list pour retrouver son ID.'); return m; };
 const EVENTS = Object.freeze({
-  regular: 'GOAT Betclic habituel',
+  regular: 'GOAT Betclic',
   christmas_nba_2026: 'Christmas Day NBA 2026',
   boxing_pl_2026: 'Boxing Day PL 2026',
   boxing_top14_2026: 'Boxing Day Top 14 2026'
@@ -266,7 +266,7 @@ function media(m, e) {
 function publicCard(m) {
   const active = !m.closedAt && m.result === null && Date.now() < m.closeAt;
   const e = baseEmbed(m.title).setDescription([
-    `**${safe(eventName(m))}**`,
+    ...(eventOf(m) === 'regular' ? [] : [`**${safe(eventName(m))}**`]),
     m.description ? safe(m.description) : EVENT_TEXTS[eventOf(m)] || 'Quel sera le résultat de ce match ?',
     '',
     `⚡ **${safe(m.home)}**  ·  *${fmtOdd(chosenOdds(m, 'home'))}*`,
@@ -339,9 +339,9 @@ function staffCard(m) {
   if (m.status === 'scheduled' && m.closeAt <= Date.now()) e.addFields({ name: 'Publication', value: 'Échéance passée : aucun nouveau message public ne sera créé.' });
   if (m.post?.id && m.status !== 'deleted') e.addFields({ name: 'Message public', value: `[Ouvrir le message](https://discord.com/channels/${process.env.DISCORD_GUILD_ID}/${m.post.channelId}/${m.post.id})` });
   return { embeds: [e], components: m.status === 'deleted' ? [] : [row(
-    btn(`staff-result:${m.id}:home:${m.version}`, 'Équipe A gagnante', ButtonStyle.Success),
+    btn(`staff-result:${m.id}:home:${m.version}`, m.home, ButtonStyle.Success),
     ...(m.drawOdds != null ? [btn(`staff-result:${m.id}:draw:${m.version}`, 'Match nul', ButtonStyle.Primary)] : []),
-    btn(`staff-result:${m.id}:away:${m.version}`, 'Équipe B gagnante', ButtonStyle.Danger),
+    btn(`staff-result:${m.id}:away:${m.version}`, m.away, ButtonStyle.Danger),
     btn(`staff-result:${m.id}:void:${m.version}`, 'Annulé', ButtonStyle.Secondary),
     btn(`staff-result:${m.id}:pending:${m.version}`, 'Résultat en attente', ButtonStyle.Secondary)
   )], allowedMentions: { parse: [] } };
