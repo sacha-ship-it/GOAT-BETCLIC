@@ -335,6 +335,8 @@ function staffCard(m) {
       { name: 'Image', value: m.image ? `[Ouvrir l’image](${m.image})` : 'Aucune' },
       { name: 'Texte', value: m.description ? safe(m.description).slice(0, 1000) : 'Texte par défaut' }
     ).setFooter({ text: `GOAT Betclic | Fiche ${m.id}` });
+  if (m.publicationError) e.addFields({ name: 'Erreur de publication', value: safe(m.publicationError).slice(0, 1000) });
+  if (m.status === 'scheduled' && m.closeAt <= Date.now()) e.addFields({ name: 'Publication', value: 'Échéance passée : aucun nouveau message public ne sera créé.' });
   if (m.post?.id && m.status !== 'deleted') e.addFields({ name: 'Message public', value: `[Ouvrir le message](https://discord.com/channels/${process.env.DISCORD_GUILD_ID}/${m.post.channelId}/${m.post.id})` });
   return { embeds: [e], components: m.status === 'deleted' ? [] : [row(
     btn(`staff-result:${m.id}:home:${m.version}`, 'Équipe A gagnante', ButtonStyle.Success),
@@ -507,7 +509,7 @@ function createStaffPublisher({ client, channel, staffId, store }) {
         catch (e) { if (e.code !== 10008) throw e; }
       }
       // Vérifier l'existence avant de se fier au digest : une fiche supprimée doit être recréée.
-      if (previous && !force && m.staffDigest === digest) return m.staffPost;
+      if (previous && !force && m.staffDigest === digest && m.staffVersion === m.version) return m.staffPost;
       if (!previous && m.staffSendAt) {
         let before;
         for (let n = 0; n < 100; n++) {
@@ -529,7 +531,7 @@ function createStaffPublisher({ client, channel, staffId, store }) {
       await store.change(s => {
         const current = s[table][m.id]; current.staffPost = post;
         // Une modification pendant l'envoi sera resynchronisée au prochain passage.
-        if (current.version === m.version) { current.staffDigest = digest; current.staffVersion = m.version; }
+        if (current.version === m.version && current.status === m.status && current.post?.id === m.post?.id && current.publicationError === m.publicationError) { current.staffDigest = digest; current.staffVersion = m.version; }
       });
       return post;
     });
@@ -557,11 +559,13 @@ async function run() {
   const admins = new Set((env.ADMIN_USER_IDS || '').split(',').map(x => x.trim()).filter(Boolean));
   need(admins.size && [...admins].every(x => /^\d{17,20}$/.test(x)), 'Renseigne ADMIN_USER_IDS avec vos IDs Discord.');
   const store = createStore(env); await store.init();
-  await store.change(s => { for (const m of Object.values(s.matches)) if (m.status === 'published') { m.dirty = true; m.lockedOdds ||= { home: m.homeOdds, away: m.awayOdds, ...(m.drawOdds != null ? { draw: m.drawOdds } : {}) }; } });
+  await store.change(s => { for (const m of Object.values(s.matches)) if (m.status === 'published') { if (m.post?.id && m.closeAt > Date.now()) m.dirty = true; m.lockedOdds ||= { home: m.homeOdds, away: m.awayOdds, ...(m.drawOdds != null ? { draw: m.drawOdds } : {}) }; } });
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
   const quiet = { parse: [] }, privateFlag = MessageFlags.Ephemeral;
   let ticking = false, stopping = false, timer;
-  const log = (label, e) => console.error(`${label}: ${e?.code || e?.name || 'Erreur'}`);
+  let maintenanceRunning = false, programsRunning = false, staffRunning = false;
+  const publicBusy = new Map(), retryAfter = new Map();
+  const log = (label, e) => console.error(`${label}: ${e?.code || e?.name || 'Erreur'}${e instanceof UserError ? ` - ${e.message}` : ''}${e?.status ? ` HTTP ${e.status}` : ''}`);
   const admin = i => { need(i.guildId === guildId && admins.has(i.user.id), 'Cette action est réservée à l’équipe autorisée.'); };
   async function channel(cid) {
     const c = await client.channels.fetch(cid);
@@ -639,21 +643,34 @@ async function run() {
       } catch (e) { log(`Programme ${p.id}`, e); }
     }
   }
-  async function tick() {
-    if (ticking || stopping || !client.isReady()) return; ticking = true;
+  // Publication et maintenance sont indépendantes : le staff et les programmes
+  // ne peuvent plus bloquer les prochains matchs pendant une requête Discord.
+  function dueForPublic(m, now = Date.now()) {
+    if (m.status === 'scheduled') return m.publishAt <= now && m.closeAt > now && !m.closedAt && m.result === null;
+    return false;
+  }
+  function needsPublicMaintenance(m, now = Date.now()) {
+    if (m.status === 'deleted') return Boolean(m.post?.id);
+    // Ne jamais republier d'anciens matchs migrés sans message public.
+    if (m.status !== 'published' || (!m.post?.id && (!m.sendStartedAt || m.closeAt <= now))) return false;
+    const active = !m.closedAt && m.result === null && now < m.closeAt;
+    return m.dirty || m.lastOpen !== active;
+  }
+  async function publishMatch(mid, mode) {
+    if (publicBusy.has(mid)) return;
+    publicBusy.set(mid, mode);
     try {
-      const s = await store.read();
-      for (const m of Object.values(s.matches).sort((a, b) => a.publishAt - b.publishAt)) {
-        if (m.status === 'deleted') {
-          if (m.post?.id) try {
-            const c = await channel(m.post.channelId); const msg = await recover(c, m); if (msg) await msg.delete();
-            await store.change(x => { x.matches[m.id].post = null; });
-          } catch (e) { log('Suppression message', e); }
-          continue;
-        }
-        const active = !m.closedAt && m.result === null && Date.now() < m.closeAt;
-        if (!(m.status === 'scheduled' && m.publishAt <= Date.now()) && !(m.status === 'published' && (m.dirty || m.lastOpen !== active))) continue;
-        try {
+      const m = (await store.read()).matches[mid];
+      if (!m) return;
+      if (mode === 'due' ? !dueForPublic(m) : !needsPublicMaintenance(m)) return;
+      if (m.status === 'deleted') {
+        const c = await channel(m.post.channelId); const msg = await recover(c, m);
+        if (msg) await msg.delete();
+        await store.change(x => { x.matches[m.id].post = null; });
+        return;
+      }
+      const active = !m.closedAt && m.result === null && Date.now() < m.closeAt;
+      if (mode === 'due') console.log(`GOAT public tentative id=${m.id} salon=${m.channelId} publication=${formatTime(m.publishAt)} Paris`);
           let target = m;
           if (m.post && m.post.channelId !== m.channelId) {
             const oldChannel = await channel(m.post.channelId); const old = await recover(oldChannel, m); if (old) await old.delete();
@@ -683,18 +700,55 @@ async function run() {
           const deleted = await store.change(x => {
             const latest = x.matches[m.id]; latest.post = { id: sent.id, channelId: m.channelId };
             if (latest.status === 'deleted') return true;
-            latest.status = 'published'; latest.lastOpen = active;
+            latest.status = 'published'; latest.lastOpen = active; latest.staffVersion = null;
+             latest.publicationError = null;
             if (latest.version === m.version) latest.dirty = false;
             return false;
           });
           if (deleted) { await sent.delete(); await store.change(x => { x.matches[m.id].post = null; }); }
-        } catch (e) { log(`Publication ${m.id}`, e); }
-      }
-      await tickPrograms(await store.read());
+          else console.log(`GOAT public OK id=${m.id} salon=${m.channelId} message=${sent.id}`);
+
+      retryAfter.delete(mid);
+    } catch (e) {
+      log(`Publication ${mid}`, e);
+      retryAfter.set(mid, Date.now() + 15000);
+      try {
+        await store.change(s => {
+          const m = s.matches[mid];
+          if (m) {
+            m.publicationError = e instanceof UserError ? e.message : `Discord ${e?.code || e?.name || 'Erreur'}`;
+            m.staffVersion = null;
+          }
+        });
+      } catch (persistError) { log('Sauvegarde diagnostic publication', persistError); }
+    } finally { publicBusy.delete(mid); }
+  }
+  async function maintainPublicMatches() {
+    if (maintenanceRunning || stopping || !client.isReady()) return;
+    maintenanceRunning = true;
+    try {
+      const s = await store.read();
+      const m = Object.values(s.matches).filter(m => needsPublicMaintenance(m) && !publicBusy.has(m.id) && (retryAfter.get(m.id) || 0) <= Date.now())
+        .sort((a,b) => (b.closeAt || 0) - (a.closeAt || 0))[0];
+      if (m) await publishMatch(m.id, 'maintenance');
+    } catch (e) { log('Maintenance publique', e); }
+    finally { maintenanceRunning = false; }
+  }
+  async function maintainPrograms() {
+    if (programsRunning || stopping || !client.isReady()) return;
+    programsRunning = true;
+    try { await tickPrograms(await store.read()); }
+    catch (e) { log('Programmes', e); }
+    finally { programsRunning = false; }
+  }
+  async function maintainStaff() {
+    if (staffRunning || stopping || !client.isReady()) return;
+    staffRunning = true;
+    try {
       const latest = await store.read();
       const staffPending = Object.values(latest.matches)
-        .filter(m => m.status !== 'deleted' && (!m.staffPost || m.staffVersion !== m.version) && (!m.staffRetryAt || m.staffRetryAt <= Date.now()))
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 10);
+        .filter(m => m.status !== 'deleted' && (m.staffPost || m.status === 'scheduled' || m.closeAt > Date.now()) && (!m.staffPost || m.staffVersion !== m.version) && (!m.staffRetryAt || m.staffRetryAt <= Date.now()))
+        .sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 10);
       for (const m of staffPending) {
         try { await syncStaff(m); }
         catch (e) {
@@ -702,7 +756,24 @@ async function run() {
           await store.change(x => { x.matches[m.id].staffRetryAt = Date.now() + 60000; });
         }
       }
-    } catch (e) { log('Programmation', e); } finally { ticking = false; }
+    } catch (e) { log('Fiches staff', e); }
+    finally { staffRunning = false; }
+  }
+  async function tick() {
+    if (ticking || stopping || !client.isReady()) return;
+    ticking = true;
+    try {
+      const s = await store.read();
+      const now = Date.now();
+      const slots = Math.max(0, 4 - [...publicBusy.values()].filter(mode => mode === 'due').length);
+      const due = Object.values(s.matches).filter(m => dueForPublic(m, now) && !publicBusy.has(m.id) && (retryAfter.get(m.id) || 0) <= now)
+        .sort((a,b) => a.publishAt - b.publishAt).slice(0, slots);
+      for (const m of due) void publishMatch(m.id, 'due');
+      void maintainPublicMatches();
+      void maintainPrograms();
+      void maintainStaff();
+    } catch (e) { log('Programmation', e); }
+    finally { ticking = false; }
   }
   async function pending(i, action) {
     const token = id(); await store.change(s => { s.pending[token] = { ...action, uid: i.user.id, expires: Date.now() + 15 * 60000 }; });
@@ -816,7 +887,7 @@ async function run() {
     if (sub === 'list' || sub === 'day') { const date = sub === 'day' ? dateKey(i.options.getString('date')) : null; return i.editReply(listCard(s, date)); }
     if (sub === 'diagnostic') {
       const all = Object.values(s.matches).filter(m => m.status !== 'deleted');
-      return i.editReply(`✅ Sauvegarde : ${store.filename}\n📅 ${all.filter(m => m.status === 'scheduled').length} matchs programmés\n📣 ${all.filter(m => m.status === 'published').length} matchs publiés\n⏳ ${all.filter(m => m.result === null && m.closeAt < Date.now()).length} résultats à saisir\n🏆 Classements uniquement sur commande\n🕰 Heure de Paris\n📦 ${s.archives.length} archives`);
+      return i.editReply(`✅ Sauvegarde : ${store.filename}\n📅 ${all.filter(m => m.status === 'scheduled').length} matchs programmés\n📣 ${all.filter(m => m.status === 'published').length} matchs publiés\n🚦 ${all.filter(m => dueForPublic(m)).length} publications dues\n⌛ ${all.filter(m => m.status === 'scheduled' && m.closeAt <= Date.now()).length} matchs non publiés dont la fermeture est passée\n⚠️ ${all.filter(m => m.publicationError).length} erreurs de publication\n⏳ ${all.filter(m => m.result === null && m.closeAt < Date.now()).length} résultats à saisir\n🏆 Classements uniquement sur commande\n🕰 Heure de Paris\n📦 ${s.archives.length} archives`);
     }
     if (sub === 'export') {
       const range = rangeOptions(i.options), values = rankings(s, range);
@@ -955,7 +1026,7 @@ async function run() {
       for (const c of globals.values()) if (['goat', 'goat-admin'].includes(c.name)) await client.application.commands.delete(c.id);
       await guild.commands.create(command.toJSON());
       console.log('GOAT Betclic prêt. Commandes simplifiées. Stockage sur volume.');
-      await tick(); timer = setInterval(() => void tick(), 15000);
+      timer = setInterval(() => void tick(), 5000); void tick();
     } catch (e) { log('Initialisation', e); void stop(1); }
   });
   async function stop(code = 0) {
