@@ -136,7 +136,7 @@ const EVENTS = Object.freeze({
   boxing_top14_2026: 'Boxing Day Top 14 2026'
 });
 const EVENT_DATES = { christmas_nba_2026: '2026-12-25', boxing_pl_2026: '2026-12-26', boxing_top14_2026: '2026-12-27' };
-const EVENT_TEXTS = { christmas_nba_2026: 'Christmas Day NBA : choisis ton vainqueur et vise le podium !', boxing_pl_2026: 'Boxing Day Premier League : victoire ou match nul, à toi de choisir !', boxing_top14_2026: 'Boxing Day Top 14 : fais ton pronostic et vise le podium !' };
+const EVENT_TEXTS = { boxing_pl_2026: 'Boxing Day Premier League : victoire ou match nul, à toi de choisir !', boxing_top14_2026: 'Boxing Day Top 14 : fais ton pronostic et vise le podium !' };
 function eventOf(m) { return m.event || 'regular'; }
 function eventName(m) { return EVENTS[eventOf(m)] || 'Événement inconnu'; }
 // Le GOAT historique garde exactement ses clés de boost et ses anciens votes.
@@ -267,17 +267,16 @@ function publicCard(m) {
   const active = !m.closedAt && m.result === null && Date.now() < m.closeAt;
   const e = baseEmbed(m.title).setDescription([
     ...(eventOf(m) === 'regular' ? [] : [`**${safe(eventName(m))}**`]),
-    m.description ? safe(m.description) : EVENT_TEXTS[eventOf(m)] || 'Quel sera le résultat de ce match ?',
+    ...(m.description ? [safe(m.description)] : eventOf(m) === 'christmas_nba_2026' ? [] : [EVENT_TEXTS[eventOf(m)] || 'Quel sera le résultat de ce match ?']),
     '',
     `⚡ **${safe(m.home)}**  ·  *${fmtOdd(chosenOdds(m, 'home'))}*`,
     '',
     '**VS**',
     '',
     `🔥 **${safe(m.away)}**  ·  *${fmtOdd(chosenOdds(m, 'away'))}*`,
-    ...(m.drawOdds != null ? ['', `🤝 **Match nul**  ·  *${fmtOdd(chosenOdds(m, 'draw'))}*`] : []),
+    ...(m.drawOdds != null ? ['', '**OU**', '', `🤝 **Match nul**  ·  *${fmtOdd(chosenOdds(m, 'draw'))}*`] : []),
     '',
-    m.drawOdds != null ? '👇 **Victoire ou match nul ?** Choisis ton résultat, puis valide ton pronostic.' : 'Choisis ton pronostic, puis confirme-le.',
-    '',
+    ...(m.drawOdds == null ? ['Choisis ton pronostic, puis confirme-le.', ''] : []),
     `🕒 **Fin des mises :** ${formatTime(m.closeAt)} (heure de Paris)`,
     '',
     'Bon pronostic : **tu gagnes les points de la cote affichée**. Avec le boost, ils sont **doublés**.',
