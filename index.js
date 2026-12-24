@@ -391,62 +391,198 @@ function addRangeOptions(s) {
     .addStringOption(o => o.setName('debut').setDescription('Début personnalisé : AAAA-MM-JJ'))
     .addStringOption(o => o.setName('fin').setDescription('Fin personnalisée : AAAA-MM-JJ'));
 }
-function addProgramOptions(c) {
-  return c.addStringOption(o => o.setName('debut').setDescription('Une date de la semaine : AAAA-MM-JJ, programme du lundi au dimanche').setRequired(true))
-    .addStringOption(o => o.setName('publication').setDescription('Publication Paris : HH:mm AAAA-MM-JJ').setRequired(true))
-    .addChannelOption(o => o.setName('salon').setDescription('Salon des matchs et du programme').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true))
-    .addStringOption(o => o.setName('fin').setDescription('Facultatif : le dimanche de cette semaine, calculé automatiquement'))
-    .addStringOption(o => o.setName('titre').setDescription('Titre de l’annonce').setMaxLength(200))
-    .addStringOption(o => o.setName('texte').setDescription('Texte de présentation').setMaxLength(1200))
-    .addStringOption(o => o.setName('image').setDescription('URL du visuel de la semaine').setMaxLength(1000))
-    .addRoleOption(o => o.setName('notification').setDescription('Rôle à notifier, facultatif'))
-    .addStringOption(o => o.setName('id').setDescription('Pour modifier un programme existant : son ID staff'))
-    .addStringOption(o => o.setName('evenement').setDescription('Événement du programme').addChoices(...Object.entries(EVENTS).map(([value, name]) => ({ name, value }))));
+const DAYS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
+function addProgramOptions(c, edit = false) {
+  if (edit) {
+    c.addStringOption(o =>
+      o.setName('id')
+        .setDescription('ID du programme dans le salon staff')
+        .setRequired(true)
+    );
+  }
+
+  c.addStringOption(o =>
+    o.setName('debut')
+      .setDescription('Une date de la semaine : AAAA-MM-JJ')
+      .setRequired(!edit)
+  )
+    .addStringOption(o =>
+      o.setName('publication')
+        .setDescription('Publication Paris : HH:mm AAAA-MM-JJ')
+        .setRequired(!edit)
+    )
+    .addChannelOption(o =>
+      o.setName('salon')
+        .setDescription('Salon de publication du programme')
+        .addChannelTypes(
+          ChannelType.GuildText,
+          ChannelType.GuildAnnouncement
+        )
+        .setRequired(!edit)
+    )
+    .addStringOption(o =>
+      o.setName('fin')
+        .setDescription('Dimanche de cette semaine, sinon calculé automatiquement')
+    )
+    .addStringOption(o =>
+      o.setName('titre')
+        .setDescription('Titre libre de ton annonce')
+        .setMaxLength(200)
+    )
+    .addStringOption(o =>
+      o.setName('texte')
+        .setDescription('Ton texte exact, Markdown et emojis autorisés. Remplace tout le texte par défaut.')
+        .setMaxLength(5000)
+    )
+    .addStringOption(o =>
+      o.setName('image')
+        .setDescription('URL du visuel de la semaine')
+        .setMaxLength(1000)
+    )
+    .addRoleOption(o =>
+      o.setName('notification')
+        .setDescription('Rôle à notifier à la publication, facultatif')
+    )
+    .addChannelOption(o =>
+      o.setName('reglement')
+        .setDescription('Salon du règlement, utilisé seulement pour le texte par défaut')
+        .addChannelTypes(
+          ChannelType.GuildText,
+          ChannelType.GuildAnnouncement
+        )
+    );
+
+  for (const day of DAYS) {
+    c.addStringOption(o =>
+      o.setName(day)
+        .setDescription(`Affiches du ${day}, une par ligne. Sans cotes. Facultatif.`)
+        .setMaxLength(1000)
+    );
+  }
+
+  if (!edit) {
+    c.addStringOption(o =>
+      o.setName('id')
+        .setDescription('Facultatif : ID d’un programme existant à modifier')
+    );
+  }
+
+  c.addBooleanOption(o =>
+    o.setName('retirer-image')
+      .setDescription('Enlever le visuel')
+  )
+    .addBooleanOption(o =>
+      o.setName('retirer-notification')
+        .setDescription('Enlever le rôle à notifier')
+    )
+    .addBooleanOption(o =>
+      o.setName('texte-par-defaut')
+        .setDescription('Effacer ton texte et réutiliser la présentation par défaut')
+    );
+
+  return c.addStringOption(o => o.setName('evenement').setDescription('Événement du programme').addChoices(...Object.entries(EVENTS).map(([value, name]) => ({ name, value }))));
 }
+
 function programMatches(s, p) {
   const start = weekKey(p.start), end = shiftDate(start, 6);
   return Object.values(s.matches).filter(m => m.status !== 'deleted' && m.channelId === p.channelId && eventOf(m) === eventOf(p) && m.date >= start && m.date <= end)
     .sort((a, b) => a.date.localeCompare(b.date) || a.closeAt - b.closeAt);
 }
-function programCard(s, p, page = 0) {
-  const start = weekKey(p.start), end = shiftDate(start, 6);
-  const matches = programMatches(s, p), pages = Math.max(1, Math.ceil(matches.length / 8));
-  page = Math.max(0, Math.min(Number(page) || 0, pages - 1));
-  const label = date => new Intl.DateTimeFormat('fr-FR', { timeZone: ZONE, weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(date + 'T12:00:00Z'));
-  const selected = matches.slice(page * 8, page * 8 + 8), lines = [];
-  for (let date = start; date <= end; date = shiftDate(date, 1)) {
-    const all = matches.filter(m => m.date === date), displayed = selected.filter(m => m.date === date);
-    lines.push(`📅 **${label(date).toUpperCase()}**`, '');
-    if (!all.length) lines.push('Pas de match programmé pour le moment.');
-    else if (!displayed.length) lines.push(`📅 ${all.length} match${all.length > 1 ? 's' : ''} à retrouver sur les autres pages.`);
-    else {
-      lines.push(...displayed.map(m => `📅 ${safe(m.home)} **VS** ${safe(m.away)}`).flatMap(text => [text, '']));
-      if (displayed.length < all.length) lines.push('Suite des affiches de ce jour sur les autres pages.');
-    }
-    lines.push('', '');
-  }
-  const header = baseEmbed(p.title).setDescription([
-    p.description ? safe(p.description).slice(0, 700) : 'Une nouvelle semaine de GOAT Betclic vous attend !', '',
-    `🗓️ **Du ${label(start)} au ${label(end)}**`, '',
-    `📅 **${matches.length} match${matches.length > 1 ? 's' : ''} au programme**`, '',
-    '**Reviens chaque jour pour jouer !**', '',
-    'Les matchs seront publiés dans ce salon avec leurs cotes et les boutons pour choisir ton pronostic.', '',
-    '⚡ Un bon pronostic rapporte les points de la cote. Ton boost x2 peut être utilisé une fois par journée et par événement.',
-    pages > 1 ? '\n👇 Utilise les flèches pour voir toutes les affiches.' : '',
-  ].join('\n'));
-  const detail = baseEmbed(`📅 LES MATCHS - ${eventName(p)}`).setDescription(lines.join('\n').trim())
-    .setFooter({ text: `GOAT Betclic | Programme ${p.id} | Page ${page + 1}/${pages}` });
-  return { content: '', embeds: [header, detail], ...media(p, header), components: pages > 1 ? [row(
-    btn(`program-page:${p.id}:${page - 1}`, '← Affiches précédentes', ButtonStyle.Secondary, page === 0),
-    btn(`program-page:${p.id}:${page + 1}`, 'Affiches suivantes →', ButtonStyle.Secondary, page === pages - 1)
-  )] : [], allowedMentions: { parse: [] } };
+function dayLabel(date) {
+  return new Intl.DateTimeFormat('fr-FR', {
+    timeZone: ZONE,
+    day: '2-digit',
+    month: '2-digit',
+  }).format(new Date(date + 'T12:00:00Z'));
 }
+
+function programCard(s, p) {
+  const start = weekKey(p.start);
+  const end = shiftDate(start, 6);
+
+  let body = String(p.description || '');
+  const blocks = p.blocks || Object.fromEntries(DAYS.map((day, n) => [day, programMatches(s, p).filter(m => m.date === shiftDate(start, n)).map(m => `• ${safe(m.home)} - ${safe(m.away)}`).join('\n')]));
+
+  if (!body.trim() && eventOf(p) !== 'regular') {
+    body = [`**${eventName(p)}**`, '', ...DAYS.flatMap((day, n) => [ `**${day.toUpperCase()} ${dayLabel(shiftDate(start, n))}**`, blocks[day]?.trim() || 'Affiches à venir.', '' ])].join('\n').trim();
+  }
+  if (!body.trim()) {
+    body = [
+      'Chaque semaine, pronostique **TOUS les matchs du Basket US** pour tenter de devenir le **GOAT** et remporter ta part des **100 € de Freebets*** 👑',
+      '',
+      '🏆 **Le TOP 5 de la semaine est récompensé !**',
+      '',
+      `🗓️ **Du lundi ${dayLabel(start)} au dimanche ${dayLabel(end)}**`,
+      '',
+      `🏀 Rendez-vous dans <#${p.channelId}> pour faire tes pronostics.`,
+      '',
+      '⏰ **Reviens CHAQUE JOUR à MIDI** pour retrouver les nouveaux matchs et faire tes choix avant le coup d’envoi.',
+      '',
+      '🎯 Un bon pronostic rapporte **les points de la cote affichée**. Cumule un maximum de points tout au long de la semaine pour grimper au classement.',
+      '',
+      '⚡ **Un boost x2 par journée** pour doubler les points d’un match. Une fois validé, ton choix est définitif.',
+      '',
+      ...DAYS.flatMap((day, n) => [
+        `${n > 4 ? '🔥' : '🏀'} **${day.toUpperCase()} ${dayLabel(shiftDate(start, n))}**`,
+        blocks[day]?.trim() || 'Affiches à venir.',
+        '',
+      ]),
+      '*\\*Freebets = crédits de jeu non retirables*',
+      ...(p.rulesChannelId
+        ? [`*Règlement disponible dans <#${p.rulesChannelId}>*`]
+        : []),
+    ].join('\n');
+  }
+
+  need(
+    body.length <= 5900,
+    'Programme trop long. Raccourcis le texte ou les affiches pour rester sous 5 900 caractères.'
+  );
+
+  // Les textes longs sont répartis entre le message et l’embed.
+  let content = '';
+  let rest = body;
+
+  if (body.length > 4096) {
+    const required = body.length - 4096;
+    let cut = body.lastIndexOf('\n', 1900);
+
+    if (cut < required) cut = 1900;
+
+    if (/^[\uDC00-\uDFFF]$/.test(body[cut] || '')) cut--;
+    if (body[cut - 1] === '\\') cut--;
+
+    content = body.slice(0, cut);
+    rest = body.slice(cut);
+  }
+
+  need(
+    rest.length <= 4096 && content.length <= 1900,
+    'Programme trop long. Raccourcis les affiches.'
+  );
+
+  const e = baseEmbed(p.title)
+    .setDescription(rest)
+    .setFooter({
+      text: `GOAT Betclic | Programme ${p.id} | Semaine ${start}`,
+    });
+
+  return {
+    content,
+    embeds: [e],
+    ...media(p, e),
+    components: [],
+    allowedMentions: { parse: [] },
+  };
+}
+
 function programStaffCard(p) {
-  return { embeds: [baseEmbed(`📅 ${p.title}`).setDescription(`**ID du programme :** \`${p.id}\`\n**Statut :** ${p.status}\n\n**Période :** ${p.start} au ${p.end}\n**Publication Paris :** ${formatTime(p.publishAt)}\n**Salon :** <#${p.channelId}>\n\nModifier : /goat schedule-week avec cet ID.\nSupprimer : /goat delete-program avec cet ID.`)
+  return { embeds: [baseEmbed(`📅 ${p.title}`).setDescription(`**ID du programme :** \`${p.id}\`\n**Statut :** ${p.status}\n\n**Période :** ${p.start} au ${p.end}\n**Publication Paris :** ${formatTime(p.publishAt)}\n**Salon :** <#${p.channelId}>\n\nModifier : /goat edit-week avec cet ID.\nSupprimer : /goat delete-program avec cet ID.`)
     .setFooter({ text: `GOAT Betclic | Fiche ${p.id}` })], allowedMentions: { parse: [] } };
 }
 const command = new SlashCommandBuilder().setName('goat').setDescription('GOAT Betclic : matchs, résultats et classements').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .addSubcommand(s => addProgramOptions(s.setName('schedule-week').setDescription('Programmer ou modifier l’annonce de la semaine avec son visuel')))
+  .addSubcommand(s => addProgramOptions(s.setName('edit-week').setDescription('Modifier le programme de la semaine'), true))
   .addSubcommand(s => s.setName('delete-program').setDescription('Supprimer un programme avec confirmation').addStringOption(o => o.setName('id').setDescription('ID du programme dans le salon staff').setRequired(true)))
   .addSubcommand(s => addMatchOptions(s.setName('create-match').setDescription('Créer et programmer un match en une seule commande')))
   .addSubcommand(s => addMatchOptions(s.setName('edit-match').setDescription('Modifier un match programmé ou publié'), true))
@@ -601,8 +737,9 @@ async function run() {
           continue;
         }
         if (p.status === 'scheduled' && p.publishAt > Date.now()) continue;
+        if (p.status === 'published' && p.post?.id && p.digest && p.end < parisDate(Date.now())) continue;
         const payload = programCard(snapshot, p);
-        const digest = createHash('sha256').update(JSON.stringify(payload.embeds.map(e => e.toJSON()))).update(p.imageFile || p.image || '').digest('hex');
+        const digest = createHash('sha256').update(JSON.stringify(payload.embeds.map(e => e.toJSON()))).update(payload.content || '').update(p.imageFile || p.image || '').digest('hex');
         if (p.post?.channelId === p.channelId && p.digest === digest && p.status === 'published') continue;
         if (p.post && p.post.channelId !== p.channelId) {
           const old = await channel(p.post.channelId);
@@ -625,11 +762,11 @@ async function run() {
           }
         }
         let message;
-        if (previous) message = await previous.edit({ ...payload, attachments: [], content: '', allowedMentions: quiet });
+        if (previous) message = await previous.edit({ ...payload, attachments: [], content: payload.content || '', allowedMentions: quiet });
         else {
           if (!p.sendStartedAt) { p.sendStartedAt = Date.now(); await store.change(s => { s.programs[p.id].sendStartedAt = p.sendStartedAt; }); }
           const nonce = BigInt('0x' + createHash('sha256').update(`program:${p.id}:${p.sendStartedAt}`).digest('hex').slice(0, 16)).toString();
-          message = await c.send({ ...payload, nonce, enforceNonce: true, content: p.status === 'scheduled' && p.roleId ? `<@&${p.roleId}>` : '', allowedMentions: p.status === 'scheduled' && p.roleId ? { parse: [], roles: [p.roleId] } : quiet });
+          message = await c.send({ ...payload, nonce, enforceNonce: true, content: [p.status === 'scheduled' && p.roleId ? `<@&${p.roleId}>` : '', payload.content || ''].filter(Boolean).join('\n'), allowedMentions: p.status === 'scheduled' && p.roleId ? { parse: [], roles: [p.roleId] } : quiet });
         }
         const deleted = await store.change(s => {
           const latest = s.programs[p.id]; latest.post = { id: message.id, channelId: p.channelId };
@@ -785,21 +922,32 @@ async function run() {
     need(i.guildId === guildId, 'Utilise cette commande sur le serveur configuré.');
     const sub = i.options.getSubcommand(); admin(i);
     await i.deferReply({ flags: privateFlag });
-    if (sub === 'schedule-week') {
+    if (sub === 'schedule-week' || sub === 'edit-week') {
       const o = i.options, existingId = o.getString('id');
       const state = await store.read(), before = existingId ? state.programs[existingId] : null;
       need(!existingId || before && before.status !== 'deleted', 'Programme introuvable. Son ID figure dans le salon staff.');
       const p = before ? structuredClone(before) : { id: id(), type: 'program', status: 'scheduled', version: 1, post: null, createdAt: Date.now() };
-      p.start = weekKey(dateKey(o.getString('debut'))); p.end = shiftDate(p.start, 6);
+      if (o.getString('debut')) p.start = weekKey(dateKey(o.getString('debut')));
+      need(p.start, 'Renseigne debut.'); p.end = shiftDate(p.start, 6);
       if (o.getString('fin')) need(dateKey(o.getString('fin')) === p.end, 'Le programme couvre une semaine entière : du lundi au dimanche. Laisse fin vide pour calculer le dimanche automatiquement.');
-      p.publishAt = parseTime(o.getString('publication')); p.channelId = o.getChannel('salon').id;
+      if (o.getString('publication')) p.publishAt = parseTime(o.getString('publication'));
+      if (o.getChannel('salon')) p.channelId = o.getChannel('salon').id;
       p.event = o.getString('evenement') ?? before?.event ?? 'regular';
-      p.title = clean(o.getString('titre') || before?.title || 'GOAT BETCLIC | LE PROGRAMME DE LA SEMAINE', 200, 'Titre');
+      p.title = clean(o.getString('titre') || before?.title || 'GOAT BETCLIC 🏀 👑', 200, 'Titre');
       p.description = o.getString('texte') ?? before?.description ?? '';
+      if (o.getBoolean('texte-par-defaut')) p.description = '';
+      if (DAYS.some(day => o.getString(day) !== null)) {
+        p.blocks ||= Object.fromEntries(DAYS.map((day, n) => [day, before ? programMatches(state, p).filter(m => m.date === shiftDate(p.start, n)).map(m => `• ${safe(m.home)} - ${safe(m.away)}`).join('\n') : '']));
+        for (const day of DAYS) if (o.getString(day) !== null) p.blocks[day] = o.getString(day);
+      }
+      p.rulesChannelId = o.getChannel('reglement')?.id ?? before?.rulesChannelId ?? null;
       p.image = imageURL(o.getString('image') ?? before?.image ?? '');
       p.roleId = o.getRole('notification')?.id ?? before?.roleId ?? null;
+      if (o.getBoolean('retirer-image')) { p.image = ''; p.imageFile = ''; }
+      if (o.getBoolean('retirer-notification')) p.roleId = null;
       need(p.status === 'published' || p.publishAt > Date.now(), 'Choisis une publication dans le futur.');
       await channel(p.channelId);
+      programCard(state, p).embeds[0].toJSON();
       if (!before || p.image !== before.image) await cacheImage(p, store.directory);
       await store.change(s => {
         if (before) need(s.programs[p.id]?.version === before.version, 'Le programme a changé. Recommence.');
